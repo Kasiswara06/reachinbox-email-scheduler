@@ -1,0 +1,239 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  USER
+  ADMIN
+}
+
+enum CampaignStatus {
+  SCHEDULED
+  IN_PROGRESS
+  COMPLETED
+  PAUSED
+  CANCELLED
+  PARTIALLY_FAILED
+}
+
+enum EmailStatus {
+  PENDING
+  QUEUED
+  PROCESSING
+  RESCHEDULED
+  SENT
+  FAILED
+  CANCELLED
+}
+
+model User {
+  id        String   @id @default(uuid()) @db.Uuid
+  googleId  String   @unique @map("google_id")
+  email     String   @unique
+  name      String
+  avatarUrl String?  @map("avatar_url")
+  role      UserRole @default(USER)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  senders           Sender[]
+  campaigns         EmailCampaign[]
+  recipients        EmailRecipient[]
+  scheduledEmails   ScheduledEmail[]
+  emailEvents       EmailEvent[]
+  slackIntegration  SlackIntegration?
+  rateLimitRecords  RateLimitRecord[]
+
+  @@map("users")
+}
+
+model Sender {
+  id                String   @id @default(uuid()) @db.Uuid
+  userId            String   @map("user_id") @db.Uuid
+  name              String
+  email             String
+  smtpHost          String   @default("smtp.ethereal.email") @map("smtp_host")
+  smtpPort          Int      @default(587) @map("smtp_port")
+  smtpUser          String?  @map("smtp_user")
+  smtpPassEncrypted String?  @map("smtp_pass_encrypted")
+  hourlyLimit       Int      @default(50) @map("hourly_limit")
+  isDefault         Boolean  @default(false) @map("is_default")
+  isActive          Boolean  @default(true) @map("is_active")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  campaigns        EmailCampaign[]
+  scheduledEmails  ScheduledEmail[]
+  rateLimitRecords RateLimitRecord[]
+
+  @@unique([userId, email])
+  @@index([userId, isActive])
+  @@map("senders")
+}
+
+model EmailCampaign {
+  id                   String         @id @default(uuid()) @db.Uuid
+  userId               String         @map("user_id") @db.Uuid
+  senderId             String         @map("sender_id") @db.Uuid
+  subject              String
+  body                 String         @db.Text
+  status               CampaignStatus @default(SCHEDULED)
+  startTime            DateTime       @map("start_time")
+  delayBetweenEmailsMs Int            @map("delay_between_emails_ms")
+  hourlyLimit          Int            @map("hourly_limit")
+  totalRecipients      Int            @map("total_recipients")
+  sentCount            Int            @default(0) @map("sent_count")
+  failedCount          Int            @default(0) @map("failed_count")
+  idempotencyKey       String         @map("idempotency_key")
+  createdAt            DateTime       @default(now()) @map("created_at")
+  updatedAt            DateTime       @updatedAt @map("updated_at")
+
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sender          Sender           @relation(fields: [senderId], references: [id], onDelete: Restrict)
+  recipients      EmailRecipient[]
+  scheduledEmails ScheduledEmail[]
+
+  @@unique([userId, idempotencyKey])
+  @@index([userId, status, createdAt])
+  @@map("email_campaigns")
+}
+
+model EmailRecipient {
+  id         String   @id @default(uuid()) @db.Uuid
+  campaignId String   @map("campaign_id") @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  email      String
+  name       String?
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  campaign       EmailCampaign   @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  scheduledEmail ScheduledEmail?
+
+  @@unique([campaignId, email])
+  @@index([userId, email])
+  @@map("email_recipients")
+}
+
+model ScheduledEmail {
+  id                  String      @id @default(uuid()) @db.Uuid
+  campaignId          String      @map("campaign_id") @db.Uuid
+  recipientId         String      @unique @map("recipient_id") @db.Uuid
+  userId              String      @map("user_id") @db.Uuid
+  senderId            String      @map("sender_id") @db.Uuid
+  recipientEmail      String      @map("recipient_email")
+  recipientName       String?     @map("recipient_name")
+  subject             String
+  body                String      @db.Text
+  status              EmailStatus @default(PENDING)
+  scheduledAt         DateTime    @map("scheduled_at")
+  originalScheduledAt DateTime    @map("original_scheduled_at")
+  sentAt              DateTime?   @map("sent_at")
+  failedAt            DateTime?   @map("failed_at")
+  attempts            Int         @default(0)
+  maxAttempts         Int         @default(3) @map("max_attempts")
+  messageId           String?     @map("message_id")
+  etherealPreviewUrl  String?     @map("ethereal_preview_url")
+  errorMessage        String?     @map("error_message") @db.Text
+  idempotencyKey      String      @unique @map("idempotency_key")
+  bullmqJobId         String?     @unique @map("bullmq_job_id")
+  esSyncedAt          DateTime?   @map("es_synced_at")
+  createdAt           DateTime    @default(now()) @map("created_at")
+  updatedAt           DateTime    @updatedAt @map("updated_at")
+
+  campaign      EmailCampaign  @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  recipient     EmailRecipient @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sender        Sender         @relation(fields: [senderId], references: [id], onDelete: Restrict)
+  events        EmailEvent[]
+  elasticOutbox ElasticOutbox?
+
+  @@index([userId, status, scheduledAt])
+  @@index([userId, sentAt])
+  @@index([senderId, status, scheduledAt])
+  @@index([campaignId, status])
+  @@index([esSyncedAt])
+  @@map("scheduled_emails")
+}
+
+model EmailEvent {
+  id               String   @id @default(uuid()) @db.Uuid
+  scheduledEmailId String   @map("scheduled_email_id") @db.Uuid
+  userId           String   @map("user_id") @db.Uuid
+  eventType        String   @map("event_type")
+  message          String?  @db.Text
+  metadata         Json?
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  scheduledEmail ScheduledEmail @relation(fields: [scheduledEmailId], references: [id], onDelete: Cascade)
+  user           User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([scheduledEmailId, createdAt])
+  @@index([userId, createdAt])
+  @@map("email_events")
+}
+
+model SlackIntegration {
+  id                      String    @id @default(uuid()) @db.Uuid
+  userId                  String    @unique @map("user_id") @db.Uuid
+  teamId                  String    @map("team_id")
+  teamName                String    @map("team_name")
+  channelId               String?   @map("channel_id")
+  channelName             String?   @map("channel_name")
+  botAccessTokenEncrypted String    @map("bot_access_token_encrypted") @db.Text
+  authedUserId            String?   @map("authed_user_id")
+  scope                   String?
+  isActive                Boolean   @default(true) @map("is_active")
+  connectedAt             DateTime  @default(now()) @map("connected_at")
+  revokedAt               DateTime? @map("revoked_at")
+  createdAt               DateTime  @default(now()) @map("created_at")
+  updatedAt               DateTime  @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([teamId])
+  @@map("slack_integrations")
+}
+
+model RateLimitRecord {
+  id              String    @id @default(uuid()) @db.Uuid
+  userId          String    @map("user_id") @db.Uuid
+  senderId        String    @map("sender_id") @db.Uuid
+  windowStart     DateTime  @map("window_start")
+  windowEnd       DateTime  @map("window_end")
+  limitValue      Int       @map("limit_value")
+  usedCount       Int       @default(0) @map("used_count")
+  slackNotifiedAt DateTime? @map("slack_notified_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sender Sender @relation(fields: [senderId], references: [id], onDelete: Cascade)
+
+  @@unique([senderId, windowStart])
+  @@index([userId, windowStart])
+  @@map("rate_limit_records")
+}
+
+model ElasticOutbox {
+  id               String    @id @default(uuid()) @db.Uuid
+  scheduledEmailId String    @unique @map("scheduled_email_id") @db.Uuid
+  operation        String    @default("UPSERT")
+  attempts         Int       @default(0)
+  lastError        String?   @map("last_error") @db.Text
+  nextRetryAt      DateTime  @default(now()) @map("next_retry_at")
+  processedAt      DateTime? @map("processed_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  scheduledEmail ScheduledEmail @relation(fields: [scheduledEmailId], references: [id], onDelete: Cascade)
+
+  @@index([processedAt, nextRetryAt])
+  @@map("elastic_outbox")
+}
