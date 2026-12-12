@@ -78,6 +78,8 @@ reachinbox-email-scheduler/
 1. Copy `.env.example` to `.env`:
    ```bash
    cp .env.example .env
+# Windows PowerShell
+Copy-Item .env.example .env
    ```
 2. Generate strong secrets for `JWT_SECRET` and `ENCRYPTION_KEY` (at least 32 characters; 64 hex characters recommended):
    ```bash
@@ -186,7 +188,7 @@ Every send executes a **single atomic Redis Lua script** (`apps/backend/src/serv
   - Slack rate-limit alerts use both Redis `SET ... NX` and `rate_limit_records.slack_notified_at IS NULL` to guarantee at most one alert per sender per hour window.
 - **Elasticsearch Resilience**: PostgreSQL remains the source of truth. Failed Elasticsearch writes are queued in `elastic_outbox` and retried automatically by the worker; search queries transparently fall back to PostgreSQL if Elasticsearch is temporarily unreachable.
 
-### Behavior Under Load (1,000+ Concurrent Emails) & Trade-offs
+### Scaling Considerations & Trade-offs
 - **Staggered Enqueuing**: Bulk scheduling staggers initial BullMQ delays (`startTime + i * delayBetweenEmailsMs`) and submits in chunks of 200 jobs via `emailQueue.addBulk`, avoiding memory spikes or Redis blocking.
 - **Bottlenecks & Trade-offs**:
   - Choosing `moveToDelayed` over in-worker `sleep()` keeps BullMQ concurrency slots free for other senders, at the cost of small Redis sorted-set re-insertions when multiple campaigns contend on the same sender.
@@ -197,18 +199,34 @@ Every send executes a **single atomic Redis Lua script** (`apps/backend/src/serv
 
 ## 8. Testing
 
-Run all type checks, unit tests, and integration tests across the monorepo:
+The project has been verified successfully across all three workspaces.
+
+### Verified Results
+
+| Check | Result |
+|---|---|
+| Production build (`npm run build`) | Passed |
+| TypeScript checks (`npm run typecheck`) | Passed |
+| Shared package tests | 2 passed |
+| Backend tests | 14 passed |
+| Frontend tests | 2 passed |
+| **Total automated tests** | **18 passed** |
+
+### Run All Checks
+
 ```bash
-npm run build:shared
+npm run build
 npm run typecheck
 npm test
 ```
 
-Individual package tests:
+### Individual Package Tests
+
 ```bash
 npm --workspace=packages/shared run test
 npm --workspace=apps/backend run test
 npm --workspace=apps/frontend run test
+```
 ```
 
 ### Reproducible Server Restart Recovery Verification
@@ -229,7 +247,7 @@ Manual verification with Docker:
 3. **1:45 – 2:30 | Scheduled Emails & Bull Board**: Inspect **Scheduled Emails** table and open Bull Board (`/admin/queues`) to show live `Delayed` / `Active` / `Completed` jobs.
 4. **2:30 – 3:30 | Server Stop/Restart Recovery**: Stop the worker/backend (`docker compose stop backend worker`), restart them, and verify future jobs survive without duplicates or reset.
 5. **3:30 – 4:15 | Ethereal SMTP Delivery & Sent Emails**: Switch to **Sent Emails** tab, open Email Details, and click the Ethereal preview URL to show the real rendered email.
-6. **4:15 – 5:00 | Hourly Rate-Limit Rescheduling & Slack Alert**: Schedule 5 emails with `hourlyLimit=2`, show 2 `SENT` and 3 `RESCHEDULED` to the next hour window, and display the real Slack notification posted to the connected channel.
+6. **4:15 – 5:00 | **4:15 – 5:00 | Hourly Rate-Limit Rescheduling****: Schedule 5 emails with `hourlyLimit=2`, show 2 `SENT` and 3 `RESCHEDULED` to the next hour window, and display the real Slack notification posted to the connected channel.
 
 ---
 

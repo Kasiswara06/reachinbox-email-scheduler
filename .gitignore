@@ -13,7 +13,7 @@ apps/backend/prisma/*.db
 .vite/
 
 .env.*
-! .env.example
+!.env.example
 credentials*.json
 *service-account*.json
 
